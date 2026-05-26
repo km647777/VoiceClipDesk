@@ -11,13 +11,6 @@
 2. 생성된 `VoiceClipDesk.exe`를 실행합니다.
 3. 오디오 파일 폴더를 선택한 뒤 `라이브러리 열기`를 누릅니다. 대사 TXT는 필요할 때 설정 메뉴에서 연결할 수 있습니다.
 
-## 공개 배포
-
-1. `VoiceClipDesk/release.ps1`을 실행해 `dist/VoiceClipDesk-버전-windows-x64.zip`을 만듭니다.
-2. `dist/*-SHA256SUMS.txt`의 해시를 다운로드 페이지에 함께 게시합니다.
-3. Windows Defender 또는 SmartScreen이 다운로드를 차단하면 `dist/*-MicrosoftSubmission.txt`의 내용을 참고해 Microsoft Security Intelligence 포털에 오탐 분석을 요청합니다.
-4. 코드 서명 인증서가 있다면 `SIGNTOOL_PATH`, `VOICECLIPDESK_SIGN_CERT_THUMBPRINT` 또는 `VOICECLIPDESK_SIGN_PFX` 환경 변수를 설정한 뒤 릴리스 스크립트를 실행합니다.
-
 ## 사용
 
 - 검색창에서 대사, 파일명, 에피소드를 검색할 수 있습니다.
