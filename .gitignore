@@ -1,0 +1,23 @@
+# Build outputs
+*.exe
+*.pdb
+*.ilk
+dist/
+
+# User/generated data
+VoiceClipDesk/VoiceClips/
+VoiceClipDesk/ErrorReports/
+VoiceClips/
+ErrorReports/
+
+# Audio assets are user/project data, not source.
+*.wav
+
+# Local packaging scratch folders
+VoiceClipDesk_Share_*/
+
+# OS/editor noise
+Thumbs.db
+Desktop.ini
+.vs/
+.vscode/

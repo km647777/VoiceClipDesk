@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>문제 해결 - VoiceClipDesk</title>
+  <link rel="stylesheet" href="assets/manual.css">
+</head>
+<body data-page="troubleshooting">
+  <main class="layout">
+    <nav class="toc" aria-label="매뉴얼 목차">
+      <p class="toc-title">VoiceClipDesk</p>
+      <a data-page="index" href="index.html">전체 안내</a>
+      <a data-page="getting-started" href="getting-started.html">처음 시작</a>
+      <a data-page="library" href="library.html">라이브러리 탐색</a>
+      <a data-page="editing" href="editing.html">파형 편집</a>
+      <a data-page="dialogue" href="dialogue.html">대사 TXT</a>
+      <a data-page="clips" href="clips.html">내보낸 클립 관리</a>
+      <a data-page="settings" href="settings.html">설정</a>
+      <a data-page="troubleshooting" href="troubleshooting.html">문제 해결</a>
+    </nav>
+    <section class="content">
+      <header class="hero">
+        <span class="eyebrow">Troubleshooting</span>
+        <h1>문제 해결</h1>
+        <p class="lead">자주 헷갈리는 상황을 기준으로 확인할 항목을 정리했습니다. 대부분은 폴더 경로, TXT 연결, 저장 위치를 확인하면 해결됩니다.</p>
+      </header>
+
+      <section class="section">
+        <h2>라이브러리가 열리지 않을 때</h2>
+        <ol class="step-list">
+          <li>선택한 폴더 안에 <code>.wav</code> 파일이 있는지 확인합니다.</li>
+          <li>폴더가 이동되었거나 삭제되었다면 다시 선택합니다.</li>
+          <li>TXT가 없어도 열 수 있으므로, 먼저 오디오 폴더만으로 열어 봅니다.</li>
+        </ol>
+      </section>
+
+      <section class="section">
+        <h2>일부 WAV가 보이지 않을 때</h2>
+        <p>VoiceClipDesk는 파형 표시와 재생을 위해 PCM 16-bit WAV를 사용합니다. 손상된 파일이나 지원하지 않는 WAV는 라이브러리 로딩을 막지 않고 건너뜁니다. 이 경우 상태 영역에 읽기 실패 개수가 표시될 수 있습니다.</p>
+      </section>
+
+      <section class="section">
+        <h2>대사가 보이지 않을 때</h2>
+        <p>TXT가 연결되지 않았거나, TXT 안의 파일명이 실제 WAV 파일명과 다를 수 있습니다. <code>라이브러리 새로고침</code>을 누르면 TXT 삭제나 외부 수정 내용도 다시 반영됩니다.</p>
+      </section>
+
+      <section class="section">
+        <h2>드래그 내보내기가 헷갈릴 때</h2>
+        <p>기본 설정에서는 드래그 내보내기로 만들어진 파일이 <code>VoiceClipDesk/VoiceClips</code> 아래에 남습니다. 설정에서 <code>드래그 내보내기 파일 경로</code>를 커스텀으로 바꿨다면 지정한 폴더 안의 <code>VoiceClips</code> 아래를 확인합니다. DAW로 전달되는 파일은 내부 전달용 복사본을 사용하므로, 보관용 클립은 라이브러리별 <code>_Clip</code> 폴더에 남아야 합니다. 같은 이름이 있으면 새 번호를 붙여 저장합니다. 드래그를 취소했거나 더 이상 필요 없는 파일도 자동 삭제되지 않으므로 <code>내보낸 클립 관리</code>에서 삭제하거나 설정의 <code>초기화</code>로 정리합니다.</p>
+      </section>
+
+      <section class="section">
+        <h2>커스텀 내보내기 경로 경고가 뜰 때</h2>
+        <p>설정한 커스텀 경로가 삭제되었거나 쓸 수 없는 상태라면 VoiceClipDesk는 경고를 띄우고 기본 <code>VoiceClipDesk/VoiceClips</code> 경로로 되돌립니다. 계속 커스텀 위치를 쓰려면 설정에서 다시 폴더를 선택합니다.</p>
+      </section>
+
+      <section class="section">
+        <h2>검색 결과가 적을 때</h2>
+        <p>검색어는 대사, 파일명, 분류를 기준으로 동작합니다. 현재 좌측 분류가 선택되어 있다면 <code>전체</code>로 바꾼 뒤 다시 검색해 보세요.</p>
+      </section>
+
+      <div class="footer-nav">
+        <a href="settings.html">설정</a>
+        <a href="index.html">전체 안내</a>
+      </div>
+    </section>
+  </main>
+  <script src="assets/manual.js"></script>
+</body>
+</html>

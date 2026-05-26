@@ -1,0 +1,8 @@
+﻿Voice_Blanchet_Shout1.wav : 짧게 외치는 기본 보이스입니다.
+Voice_Blanchet_BasicAttack2.wav : 공격 타이밍을 맞출 때 쓰기 좋은 짧은 대사입니다.
+Voice_Blanchet_Shout2.wav : 강조가 필요할 때 어울리는 보이스입니다.
+Voice_Blanchet_Joy1.wav : 밝은 감정 표현을 찾을 때 먼저 들어보세요.
+_selective_Blooming_EP03_072_Blanchet.wav : 홍보를 위해서라지만 너무 꾸며내는 거 아닌가?
+_selective_Blooming_EP02_045_Blanchet.wav : 네, 알겠습니다.
+_selective_bunnycafe_EP01_010_Blanchet.wav : 차 한 잔 준비할게요.
+_selective_storm_EP01_063_Blanchet.wav : 잠깐, 지금 움직이면 위험해요.
