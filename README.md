@@ -2,6 +2,9 @@
 
 선택한 오디오 폴더의 `*.wav`를 읽어 대사 중심으로 음성 파일을 탐색하고, 선택한 구간을 WAV로 잘라 FL Studio 같은 DAW에 파일 드롭으로 끌어낼 수 있는 Windows 데스크톱 앱입니다. 대사 TXT는 선택 사항이며, 나중에 연결하거나 앱 안에서 새로 만들 수 있습니다.
 
+## 다운로드
+[여기서 받으시면 됩니다](https://github.com/km647777/VoiceClipDesk/releases/latest)
+
 ## 실행
 
 1. `VoiceClipDesk/build.ps1`을 실행해 `VoiceClipDesk.exe`를 만듭니다.
