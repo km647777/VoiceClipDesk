@@ -96,6 +96,7 @@ namespace VoiceClipDesk
             AssertSidebarCategoryListCanScroll(main);
             AssertRuleAndDialogueDetailsUseSheetLikeControls(main);
             AssertVoiceGroupAndSettingsSurface(main);
+            AssertRelativeFolderAutocompleteUsesLibrarySubfolders(root);
             AssertSidebarToggleAndSplitters(main);
             AssertTallWindowUsesAvailableWorkspaceHeight(main);
             AssertSelectionPlaybackKeepsSelectionStart(main);
@@ -1182,6 +1183,53 @@ namespace VoiceClipDesk
                 throw new Exception("header controls should align with the main workspace left/right margins");
         }
 
+        private static void AssertRelativeFolderAutocompleteUsesLibrarySubfolders(string root)
+        {
+            string tempLibrary = CreateAudioOnlyLibrary(root);
+            try
+            {
+                string source = Directory.GetFiles(tempLibrary, "*.wav").First();
+                string nested = Path.Combine(tempLibrary, "Agreement", "AgreeDeep");
+                Directory.CreateDirectory(nested);
+                File.Copy(source, Path.Combine(nested, "NestedVoice.wav"));
+
+                MainWindow window = new MainWindow(tempLibrary, "");
+                InvokePrivate(window, "LoadEntries");
+                InvokePrivate(window, "UpdateSubfolderNavigationBar");
+
+                FrameworkElement navigationBar = (FrameworkElement)GetPrivateField(window, "_subfolderNavigationBar").GetValue(window);
+                if (navigationBar == null || navigationBar.Visibility != Visibility.Visible)
+                    throw new Exception("subfolder navigation should appear when the library has child folders");
+
+                TextBox pathBox = (TextBox)GetPrivateField(window, "_relativeFolderBox").GetValue(window);
+                if (pathBox == null)
+                    throw new Exception("subfolder navigation should expose a relative folder input");
+
+                InvokePrivate(window, "ClearRelativeFolderPlaceholder");
+                pathBox.Text = "agree";
+                InvokePrivate(window, "UpdateRelativeFolderSuggestions");
+
+                Popup popup = (Popup)GetPrivateField(window, "_relativeFolderSuggestionPopup").GetValue(window);
+                ListBox suggestions = (ListBox)GetPrivateField(window, "_relativeFolderSuggestionList").GetValue(window);
+                if (popup == null || !popup.IsOpen)
+                    throw new Exception("typing a partial folder path should open the relative folder suggestion popup");
+                if (suggestions == null || suggestions.Items.Count == 0)
+                    throw new Exception("relative folder suggestions should include matching library subfolders");
+                if (!suggestions.Items.Cast<object>().Select(Convert.ToString).Any(value => value == "Agreement" || value == Path.Combine("Agreement", "AgreeDeep")))
+                    throw new Exception("relative folder suggestions should be scoped to matching paths under the library root");
+
+                pathBox.Text = "..";
+                InvokePrivate(window, "UpdateRelativeFolderSuggestions");
+                if (popup.IsOpen || suggestions.Items.Count != 0)
+                    throw new Exception("relative folder suggestions should not offer parent-path traversal");
+            }
+            finally
+            {
+                if (Directory.Exists(tempLibrary))
+                    Directory.Delete(tempLibrary, true);
+            }
+        }
+
         private static string CreateAudioOnlyLibrary(string root)
         {
             string wav = Directory.Exists(root) ? Directory.GetFiles(root, "*.wav").FirstOrDefault() : null;
@@ -1251,8 +1299,13 @@ namespace VoiceClipDesk
             if (playCol.Width.Value < 54)
                 throw new Exception("play glyph column should be wide enough to keep the triangle away from the left edge");
 
-            FrameworkElement content = playCol.CellTemplate.LoadContent() as FrameworkElement;
-            TextBlock glyph = FindVisualChild<TextBlock>(content);
+            ContentPresenter presenter = new ContentPresenter();
+            presenter.Content = new VoiceEntry { FileName = "sample.wav", Text = "sample" };
+            presenter.ContentTemplate = playCol.CellTemplate;
+            presenter.Measure(new Size(80, 40));
+            presenter.Arrange(new Rect(0, 0, 80, 40));
+            presenter.UpdateLayout();
+            TextBlock glyph = FindVisualChild<TextBlock>(presenter);
             if (glyph == null || glyph.Margin.Left < 14)
                 throw new Exception("play glyph should have at least 14px left margin");
         }

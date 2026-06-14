@@ -8,6 +8,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -730,6 +731,8 @@ namespace VoiceClipDesk
 
         public string FileName { get; set; }
         public string FilePath { get; set; }
+        public string SourceFilePath { get; set; }
+        public string RelativePath { get; set; }
         public string Text { get; set; }
         public string OriginalText { get; set; }
         public string Group { get; set; }
@@ -846,14 +849,14 @@ namespace VoiceClipDesk
 
             StackPanel stack = new StackPanel();
             stack.Children.Add(Text("라이브러리 준비", 18, FontWeights.Bold, "Text"));
-            TextBlock setupCopy = Text("작업할 WAV 폴더를 연결합니다. 대사 TXT는 선택 사항입니다.", 13, FontWeights.Normal, "Muted");
+            TextBlock setupCopy = Text("작업할 오디오 폴더를 연결합니다. 대사 TXT는 선택 사항입니다.", 13, FontWeights.Normal, "Muted");
             setupCopy.Margin = new Thickness(0, 6, 0, 18);
             stack.Children.Add(setupCopy);
             stack.Children.Add(BuildPickerRow("오디오 폴더", "폴더 선택", PickAudioFolder, out _audioFolderText));
             stack.Children.Add(Spacer(14));
             stack.Children.Add(BuildPickerRow("대사 TXT", "TXT 선택", PickTextFile, out _txtPathText));
             stack.Children.Add(Spacer(18));
-            TextBlock note = Text("TXT를 선택하면 '파일명.wav : 대사' 항목을 매칭하고, 없으면 나중에 대사를 추가할 수 있습니다.", 12, FontWeights.Normal, "Muted");
+            TextBlock note = Text("TXT를 선택하면 '파일명 : 대사' 항목을 매칭하고, 없으면 나중에 대사를 추가할 수 있습니다.", 12, FontWeights.Normal, "Muted");
             note.TextWrapping = TextWrapping.Wrap;
             stack.Children.Add(note);
             panel.Child = stack;
@@ -936,9 +939,9 @@ namespace VoiceClipDesk
                 AppDialog.ShowNotice(this, "확인", "오디오 파일 폴더를 선택해주세요.");
                 return;
             }
-            if (Directory.GetFiles(_audioFolder, "*.wav").Length == 0)
+            if (!AudioFile.HasSupportedAudioFiles(_audioFolder))
             {
-                AppDialog.ShowNotice(this, "확인", "선택한 폴더에 wav 파일이 없습니다.");
+                AppDialog.ShowNotice(this, "확인", "선택한 폴더에 지원되는 오디오 파일이 없습니다.");
                 return;
             }
 
@@ -1181,6 +1184,8 @@ namespace VoiceClipDesk
         public string SearchText = "";
         public string SortMode = "file";
         public bool SortDescending;
+        public string DisplayColumnMode = "dialogue";
+        public string CurrentRelativePath = "";
 
         public bool IsClipManager
         {
@@ -1580,8 +1585,17 @@ namespace VoiceClipDesk
         private Button _refreshButton;
         private Button _sortButton;
         private Button _sortDirectionButton;
+        private Button _displayModeButton;
         private Button _sidebarToggleButton;
         private TextBlock _listHintText;
+        private FrameworkElement _subfolderNavigationBar;
+        private TextBlock _relativeFolderText;
+        private TextBox _relativeFolderBox;
+        private Button _relativeFolderGoButton;
+        private Button _childFolderButton;
+        private Popup _relativeFolderSuggestionPopup;
+        private ListBox _relativeFolderSuggestionList;
+        private bool _suppressRelativeFolderSuggestions;
         private Grid _rootLayout;
         private FrameworkElement _appModalOverlay;
         private FrameworkElement _appModalHost;
@@ -1632,6 +1646,7 @@ namespace VoiceClipDesk
         private Border _clipSelectionBar;
         private TextBlock _clipSelectionCountText;
         private Button _clipSelectionDeleteButton;
+        private DataGridTextColumn _primaryTextColumn;
         private ScrollBar _mainWaveScroll;
         private bool _syncingMainWaveScroll;
         private string _activeGroup = "전체";
@@ -1652,6 +1667,7 @@ namespace VoiceClipDesk
         private Point _dragStart;
         private string _sortMode = "file";
         private bool _sortDescending;
+        private string _displayColumnMode = "dialogue";
         private bool _sidebarCollapsed;
         private double _lastSidebarWidth = SidebarDefaultWidth;
         private List<LibrarySession> _librarySessions = new List<LibrarySession>();
@@ -2055,6 +2071,8 @@ namespace VoiceClipDesk
             session.IsLoaded = Directory.Exists(audioFolder);
             session.SortMode = _settings == null ? "file" : _settings.DefaultSortMode;
             session.SortDescending = _settings != null && _settings.DefaultSortDescending;
+            session.DisplayColumnMode = "dialogue";
+            session.CurrentRelativePath = "";
             _librarySessions.Add(session);
             if (activate)
                 ActivateLibrarySession(session);
@@ -2107,9 +2125,9 @@ namespace VoiceClipDesk
             if (accepted != true)
                 return;
 
-            if (Directory.GetFiles(folder, "*.wav").Length == 0)
+            if (!AudioFile.HasSupportedAudioFiles(folder))
             {
-                AppDialog.ShowNotice(this, "확인", "선택한 폴더에 wav 파일이 없습니다.");
+                AppDialog.ShowNotice(this, "확인", "선택한 폴더에 지원되는 오디오 파일이 없습니다.");
                 return;
             }
 
@@ -2132,11 +2150,12 @@ namespace VoiceClipDesk
             SaveCurrentLibrarySessionState();
             StopSelectionPlayback(true);
             _currentSession = session;
-            _audioFolder = session.AudioFolder;
+            _audioFolder = CurrentAudioFolder(session);
             _txtPath = session.TxtPath;
             _activeGroup = String.IsNullOrEmpty(session.ActiveGroup) ? "전체" : session.ActiveGroup;
             _sortMode = String.IsNullOrEmpty(session.SortMode) ? "file" : session.SortMode;
             _sortDescending = session.SortDescending;
+            _displayColumnMode = NormalizeDisplayColumnMode(session.DisplayColumnMode);
 
             if (_searchBox != null)
             {
@@ -2177,6 +2196,8 @@ namespace VoiceClipDesk
             _currentSession.SearchText = _searchBox == null ? "" : _searchBox.Text;
             _currentSession.SortMode = _sortMode;
             _currentSession.SortDescending = _sortDescending;
+            _currentSession.DisplayColumnMode = NormalizeDisplayColumnMode(_displayColumnMode);
+            _currentSession.CurrentRelativePath = NormalizeStoredRelativePath(_currentSession.CurrentRelativePath);
         }
 
         private bool IsCurrentSessionReady()
@@ -2236,9 +2257,11 @@ namespace VoiceClipDesk
                 _listHintText.Text = clipMode ? "더블클릭으로 듣기 / 내보낸 파일 관리" : "더블클릭으로 듣기 / 아래 에디터에서 자르기";
             if (_grid != null && _grid.Columns.Count > 1)
             {
-                _grid.Columns[1].Header = clipMode ? "파일" : "대사";
+                UpdatePrimaryTextColumn();
                 _grid.ContextMenu = BuildContextMenu();
             }
+            UpdateDisplayModeButton();
+            UpdateSubfolderNavigationBar();
             if (_rowActionColumn != null)
                 _rowActionColumn.CellTemplate = clipMode ? CreateClipSelectionCellTemplate() : CreatePlayGlyphCellTemplate();
             if (_pendingDialogueBar != null)
@@ -2275,14 +2298,14 @@ namespace VoiceClipDesk
 
             StackPanel stack = new StackPanel();
             stack.Children.Add(Text("라이브러리 준비", 18, FontWeights.Bold, "Text"));
-            TextBlock setupCopy = Text("작업할 WAV 폴더를 연결합니다. 대사 TXT는 선택 사항입니다.", 13, FontWeights.Normal, "Muted");
+            TextBlock setupCopy = Text("작업할 오디오 폴더를 연결합니다. 대사 TXT는 선택 사항입니다.", 13, FontWeights.Normal, "Muted");
             setupCopy.Margin = new Thickness(0, 6, 0, 22);
             stack.Children.Add(setupCopy);
             stack.Children.Add(BuildSessionPickerRow("오디오 폴더", "폴더 선택", PickSessionAudioFolder, out _tabAudioFolderText));
             stack.Children.Add(Spacer(14));
             stack.Children.Add(BuildSessionPickerRow("대사 TXT", "TXT 선택", PickSessionTextFile, out _tabTxtPathText));
             stack.Children.Add(Spacer(18));
-            TextBlock note = Text("TXT를 선택하면 '파일명.wav : 대사' 항목을 매칭하고, 없으면 나중에 대사를 추가할 수 있습니다.", 12, FontWeights.Normal, "Muted");
+            TextBlock note = Text("TXT를 선택하면 '파일명 : 대사' 항목을 매칭하고, 없으면 나중에 대사를 추가할 수 있습니다.", 12, FontWeights.Normal, "Muted");
             note.TextWrapping = TextWrapping.Wrap;
             stack.Children.Add(note);
             stack.Children.Add(Spacer(18));
@@ -2344,6 +2367,7 @@ namespace VoiceClipDesk
                 return;
 
             _currentSession.AudioFolder = selected;
+            _currentSession.CurrentRelativePath = "";
             _currentSession.IsLoaded = false;
             _audioFolder = selected;
             UpdateLibrarySetupState();
@@ -2381,16 +2405,17 @@ namespace VoiceClipDesk
                 AppDialog.ShowNotice(this, "확인", "오디오 파일 폴더를 선택해주세요.");
                 return;
             }
-            if (Directory.GetFiles(_currentSession.AudioFolder, "*.wav").Length == 0)
+            if (!AudioFile.HasSupportedAudioFiles(_currentSession.AudioFolder))
             {
-                AppDialog.ShowNotice(this, "확인", "선택한 폴더에 wav 파일이 없습니다.");
+                AppDialog.ShowNotice(this, "확인", "선택한 폴더에 지원되는 오디오 파일이 없습니다.");
                 return;
             }
 
-            _audioFolder = _currentSession.AudioFolder;
+            _currentSession.CurrentRelativePath = NormalizeStoredRelativePath(_currentSession.CurrentRelativePath);
+            _audioFolder = CurrentAudioFolder(_currentSession);
             _txtPath = _currentSession.TxtPath;
             _currentSession.IsLoaded = true;
-            RecentLibraryStore.Save(_audioFolder, _txtPath);
+            RecentLibraryStore.Save(_currentSession.AudioFolder, _txtPath);
             UpdateActiveSessionView();
             RenderLibraryTabs();
         }
@@ -2476,10 +2501,11 @@ namespace VoiceClipDesk
 
             _currentSession.AudioFolder = recent.AudioFolder;
             _currentSession.TxtPath = File.Exists(recent.TxtPath) ? recent.TxtPath : "";
+            _currentSession.CurrentRelativePath = "";
             _currentSession.IsLoaded = true;
-            _audioFolder = _currentSession.AudioFolder;
+            _audioFolder = CurrentAudioFolder(_currentSession);
             _txtPath = _currentSession.TxtPath;
-            RecentLibraryStore.Save(_audioFolder, _txtPath);
+            RecentLibraryStore.Save(_currentSession.AudioFolder, _txtPath);
             UpdateActiveSessionView();
             RenderLibraryTabs();
         }
@@ -2501,6 +2527,7 @@ namespace VoiceClipDesk
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+            StackPanel leftRoot = new StackPanel();
             StackPanel leftHead = new StackPanel();
             leftHead.Orientation = Orientation.Horizontal;
             _countText = Text("0 clips", 13, FontWeights.SemiBold, "Muted");
@@ -2508,10 +2535,17 @@ namespace VoiceClipDesk
             _listHintText = Text("더블클릭으로 듣기 / 아래 에디터에서 자르기", 12, FontWeights.Normal, "Muted");
             _listHintText.Margin = new Thickness(12, 1, 0, 0);
             leftHead.Children.Add(_listHintText);
-            top.Children.Add(leftHead);
+            leftRoot.Children.Add(leftHead);
+            leftRoot.Children.Add(BuildSubfolderNavigationBar());
+            top.Children.Add(leftRoot);
 
             StackPanel listTools = new StackPanel();
             listTools.Orientation = Orientation.Horizontal;
+            _displayModeButton = Button("");
+            _displayModeButton.Margin = new Thickness(0, 0, 8, 0);
+            _displayModeButton.ToolTip = "첫 열 표시를 대사 또는 파일 이름으로 전환";
+            ApplyListToolButtonStyle(_displayModeButton);
+            _displayModeButton.Click += delegate { ToggleDisplayColumnMode(); };
             _sortButton = Button("");
             _sortButton.Margin = new Thickness(0, 0, 8, 0);
             ApplyListToolButtonStyle(_sortButton);
@@ -2520,6 +2554,8 @@ namespace VoiceClipDesk
             ApplyListToolButtonStyle(_sortDirectionButton);
             _sortDirectionButton.Click += ShowSortDirectionMenu;
             UpdateSortButton();
+            UpdateDisplayModeButton();
+            listTools.Children.Add(_displayModeButton);
             listTools.Children.Add(_sortButton);
             listTools.Children.Add(_sortDirectionButton);
             Grid.SetColumn(listTools, 1);
@@ -2556,13 +2592,14 @@ namespace VoiceClipDesk
             _rowActionColumn.CellTemplate = CreatePlayGlyphCellTemplate();
             _grid.Columns.Add(_rowActionColumn);
 
-            DataGridTextColumn textCol = new DataGridTextColumn();
-            textCol.Header = "대사";
-            textCol.Binding = new Binding("DisplayText");
-            textCol.Width = new DataGridLength(1, DataGridLengthUnitType.Star);
-            textCol.MinWidth = 360;
-            textCol.ElementStyle = TextCellStyle(14.0, "Text", false);
-            _grid.Columns.Add(textCol);
+            _primaryTextColumn = new DataGridTextColumn();
+            _primaryTextColumn.Header = "대사";
+            _primaryTextColumn.Binding = new Binding("DisplayText");
+            _primaryTextColumn.Width = new DataGridLength(1, DataGridLengthUnitType.Star);
+            _primaryTextColumn.MinWidth = 360;
+            _primaryTextColumn.ElementStyle = TextCellStyle(14.0, "Text", false);
+            _grid.Columns.Add(_primaryTextColumn);
+            UpdatePrimaryTextColumn();
 
             DataGridTextColumn metaCol = new DataGridTextColumn();
             metaCol.Header = "분류";
@@ -2660,6 +2697,655 @@ namespace VoiceClipDesk
             button.FontWeight = FontWeights.SemiBold;
             button.HorizontalContentAlignment = HorizontalAlignment.Center;
             button.VerticalContentAlignment = VerticalAlignment.Center;
+        }
+
+        private UIElement BuildSubfolderNavigationBar()
+        {
+            StackPanel row = new StackPanel();
+            row.Orientation = Orientation.Horizontal;
+            row.Margin = new Thickness(0, 8, 0, 0);
+            row.VerticalAlignment = VerticalAlignment.Center;
+            _subfolderNavigationBar = row;
+
+            TextBlock locationLabel = Text("위치", 11.5, FontWeights.SemiBold, "Muted");
+            locationLabel.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(locationLabel);
+
+            _relativeFolderText = Text("", 11.5, FontWeights.SemiBold, "Text");
+            _relativeFolderText.VerticalAlignment = VerticalAlignment.Center;
+
+            Border currentFolderChip = new Border();
+            currentFolderChip.Background = Brush("Surface2");
+            currentFolderChip.BorderBrush = Brush("Line");
+            currentFolderChip.BorderThickness = new Thickness(1);
+            currentFolderChip.CornerRadius = new CornerRadius(8);
+            currentFolderChip.Padding = new Thickness(10, 5, 10, 5);
+            currentFolderChip.Margin = new Thickness(8, 0, 8, 0);
+            currentFolderChip.MinWidth = 84;
+            currentFolderChip.Child = _relativeFolderText;
+            row.Children.Add(currentFolderChip);
+
+            _relativeFolderBox = new TextBox();
+            _relativeFolderBox.Width = 180;
+            _relativeFolderBox.Height = 34;
+            _relativeFolderBox.MinHeight = 34;
+            _relativeFolderBox.Padding = new Thickness(10, 0, 10, 0);
+            _relativeFolderBox.Margin = new Thickness(0, 0, 6, 0);
+            _relativeFolderBox.Background = Brush("Surface2");
+            _relativeFolderBox.Foreground = Brush("Text");
+            _relativeFolderBox.BorderBrush = Brush("Line");
+            _relativeFolderBox.FontSize = 12.5;
+            _relativeFolderBox.VerticalContentAlignment = VerticalAlignment.Center;
+            _relativeFolderBox.ToolTip = "라이브러리 루트 기준 하위 경로 입력";
+            _relativeFolderBox.GotKeyboardFocus += delegate
+            {
+                ClearRelativeFolderPlaceholder();
+                UpdateRelativeFolderSuggestions();
+            };
+            _relativeFolderBox.LostKeyboardFocus += delegate
+            {
+                if (_relativeFolderSuggestionPopup == null || !_relativeFolderSuggestionPopup.IsMouseOver)
+                    CloseRelativeFolderSuggestions();
+                SetRelativeFolderPlaceholder();
+            };
+            _relativeFolderBox.TextChanged += delegate
+            {
+                if (!_suppressRelativeFolderSuggestions)
+                    UpdateRelativeFolderSuggestions();
+            };
+            _relativeFolderBox.KeyDown += delegate (object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Down && IsRelativeFolderSuggestionPopupOpen())
+                {
+                    e.Handled = true;
+                    MoveRelativeFolderSuggestionSelection(1);
+                }
+                else if (e.Key == Key.Up && IsRelativeFolderSuggestionPopupOpen())
+                {
+                    e.Handled = true;
+                    MoveRelativeFolderSuggestionSelection(-1);
+                }
+                else if (e.Key == Key.Enter)
+                {
+                    e.Handled = true;
+                    if (!NavigateToSelectedRelativeSuggestion())
+                        NavigateToTypedRelativePath();
+                }
+                else if (e.Key == Key.Escape && IsRelativeFolderSuggestionPopupOpen())
+                {
+                    e.Handled = true;
+                    CloseRelativeFolderSuggestions();
+                }
+            };
+            row.Children.Add(_relativeFolderBox);
+            CreateRelativeFolderSuggestionPopup();
+
+            _relativeFolderGoButton = Button("이동");
+            _relativeFolderGoButton.Width = 52;
+            _relativeFolderGoButton.Height = 34;
+            _relativeFolderGoButton.MinHeight = 34;
+            _relativeFolderGoButton.Padding = new Thickness(0);
+            _relativeFolderGoButton.Margin = new Thickness(0, 0, 6, 0);
+            _relativeFolderGoButton.Click += delegate { NavigateToTypedRelativePath(); };
+            row.Children.Add(_relativeFolderGoButton);
+
+            _childFolderButton = Button(">");
+            _childFolderButton.Width = 34;
+            _childFolderButton.Height = 34;
+            _childFolderButton.MinHeight = 34;
+            _childFolderButton.Padding = new Thickness(0);
+            _childFolderButton.FontWeight = FontWeights.Bold;
+            _childFolderButton.ToolTip = "현재 위치의 하위 폴더 선택";
+            _childFolderButton.Click += ShowChildFolderMenu;
+            row.Children.Add(_childFolderButton);
+
+            UpdateSubfolderNavigationBar();
+            return row;
+        }
+
+        private void ToggleDisplayColumnMode()
+        {
+            if (IsClipManagerMode())
+                return;
+            _displayColumnMode = NormalizeDisplayColumnMode(_displayColumnMode) == "file" ? "dialogue" : "file";
+            if (_currentSession != null)
+                _currentSession.DisplayColumnMode = _displayColumnMode;
+            UpdatePrimaryTextColumn();
+            UpdateDisplayModeButton();
+        }
+
+        private static string NormalizeDisplayColumnMode(string mode)
+        {
+            return String.Equals(mode, "file", StringComparison.OrdinalIgnoreCase) ? "file" : "dialogue";
+        }
+
+        private void UpdatePrimaryTextColumn()
+        {
+            if (_primaryTextColumn == null)
+                return;
+            bool fileMode = IsClipManagerMode() || NormalizeDisplayColumnMode(_displayColumnMode) == "file";
+            _primaryTextColumn.Header = fileMode ? "파일" : "대사";
+            _primaryTextColumn.Binding = new Binding(fileMode ? "FileName" : "DisplayText");
+        }
+
+        private void UpdateDisplayModeButton()
+        {
+            if (_displayModeButton == null)
+                return;
+            bool clipMode = IsClipManagerMode();
+            bool fileMode = NormalizeDisplayColumnMode(_displayColumnMode) == "file";
+            _displayModeButton.Content = clipMode ? "파일 표시" : (fileMode ? "대사 표시" : "파일 표시");
+            _displayModeButton.IsEnabled = !clipMode;
+            _displayModeButton.Opacity = clipMode ? 0.55 : 1.0;
+        }
+
+        private void SetRelativeFolderPlaceholder()
+        {
+            if (_relativeFolderBox == null)
+                return;
+            if (!String.IsNullOrWhiteSpace(_relativeFolderBox.Text) && !IsRelativeFolderPlaceholder())
+                return;
+            _relativeFolderBox.Text = "하위 경로 입력";
+            _relativeFolderBox.Tag = "placeholder";
+            _relativeFolderBox.Foreground = Brush("Muted");
+        }
+
+        private void ClearRelativeFolderPlaceholder()
+        {
+            if (_relativeFolderBox == null || !IsRelativeFolderPlaceholder())
+                return;
+            _relativeFolderBox.Text = "";
+            _relativeFolderBox.Tag = null;
+            _relativeFolderBox.Foreground = Brush("Text");
+        }
+
+        private bool IsRelativeFolderPlaceholder()
+        {
+            return _relativeFolderBox != null && String.Equals(Convert.ToString(_relativeFolderBox.Tag), "placeholder", StringComparison.Ordinal);
+        }
+
+        private void CreateRelativeFolderSuggestionPopup()
+        {
+            _relativeFolderSuggestionList = new ListBox();
+            _relativeFolderSuggestionList.Width = _relativeFolderBox.Width;
+            _relativeFolderSuggestionList.MaxHeight = 168;
+            _relativeFolderSuggestionList.Background = Brush("Surface");
+            _relativeFolderSuggestionList.Foreground = Brush("Text");
+            _relativeFolderSuggestionList.BorderThickness = new Thickness(0);
+            _relativeFolderSuggestionList.FontSize = 12.5;
+            _relativeFolderSuggestionList.Padding = new Thickness(0);
+            _relativeFolderSuggestionList.PreviewMouseLeftButtonDown += NavigateToRelativeSuggestionFromMouse;
+            _relativeFolderSuggestionList.KeyDown += delegate (object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter)
+                {
+                    e.Handled = true;
+                    NavigateToSelectedRelativeSuggestion();
+                }
+                else if (e.Key == Key.Escape)
+                {
+                    e.Handled = true;
+                    CloseRelativeFolderSuggestions();
+                    if (_relativeFolderBox != null)
+                        _relativeFolderBox.Focus();
+                }
+            };
+
+            Border shell = new Border();
+            shell.Background = Brush("Surface");
+            shell.BorderBrush = Brush("Line");
+            shell.BorderThickness = new Thickness(1);
+            shell.CornerRadius = new CornerRadius(8);
+            shell.Padding = new Thickness(4);
+            shell.Margin = new Thickness(0, 4, 0, 0);
+            shell.Child = _relativeFolderSuggestionList;
+
+            _relativeFolderSuggestionPopup = new Popup();
+            _relativeFolderSuggestionPopup.PlacementTarget = _relativeFolderBox;
+            _relativeFolderSuggestionPopup.Placement = PlacementMode.Bottom;
+            _relativeFolderSuggestionPopup.AllowsTransparency = true;
+            _relativeFolderSuggestionPopup.StaysOpen = true;
+            _relativeFolderSuggestionPopup.Child = shell;
+        }
+
+        private bool IsRelativeFolderSuggestionPopupOpen()
+        {
+            return _relativeFolderSuggestionPopup != null &&
+                _relativeFolderSuggestionPopup.IsOpen &&
+                _relativeFolderSuggestionList != null &&
+                _relativeFolderSuggestionList.Items.Count > 0;
+        }
+
+        private void UpdateRelativeFolderSuggestions()
+        {
+            if (_relativeFolderSuggestionPopup == null || _relativeFolderSuggestionList == null || _relativeFolderBox == null)
+                return;
+
+            List<string> suggestions = BuildRelativeFolderSuggestions(_relativeFolderBox.Text);
+            _relativeFolderSuggestionList.Items.Clear();
+            foreach (string suggestion in suggestions)
+                _relativeFolderSuggestionList.Items.Add(suggestion);
+
+            if (suggestions.Count == 0)
+            {
+                CloseRelativeFolderSuggestions();
+                return;
+            }
+
+            _relativeFolderSuggestionList.Width = Math.Max(_relativeFolderBox.ActualWidth, _relativeFolderBox.Width);
+            _relativeFolderSuggestionList.SelectedIndex = 0;
+            _relativeFolderSuggestionPopup.IsOpen = true;
+        }
+
+        private List<string> BuildRelativeFolderSuggestions(string query)
+        {
+            List<string> suggestions = new List<string>();
+            if (_currentSession == null ||
+                _currentSession.IsClipManager ||
+                _relativeFolderBox == null ||
+                IsRelativeFolderPlaceholder())
+                return suggestions;
+
+            if (String.IsNullOrWhiteSpace(query))
+                return suggestions;
+
+            string rawQuery = query.Trim();
+            if (!IsRelativeFolderSuggestionQuerySafe(rawQuery))
+                return suggestions;
+
+            string normalizedQuery = NormalizeStoredRelativePath(query);
+            if (String.IsNullOrWhiteSpace(normalizedQuery))
+                return suggestions;
+
+            string root = _currentSession.AudioFolder;
+            if (String.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+                return suggestions;
+
+            string full;
+            string normalized;
+            try
+            {
+                foreach (string dir in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories))
+                {
+                    string relative = RelativePathFromRoot(dir);
+                    if (String.IsNullOrWhiteSpace(relative))
+                        continue;
+                    if (!TryResolveLibraryRelativePath(root, relative, true, out full, out normalized))
+                        continue;
+                    if (RelativeFolderSuggestionMatches(relative, normalizedQuery))
+                        suggestions.Add(relative);
+                }
+            }
+            catch
+            {
+                return new List<string>();
+            }
+
+            suggestions.Sort(delegate (string left, string right)
+            {
+                int leftScore = RelativeFolderSuggestionScore(left, normalizedQuery);
+                int rightScore = RelativeFolderSuggestionScore(right, normalizedQuery);
+                if (leftScore != rightScore)
+                    return leftScore.CompareTo(rightScore);
+                int leftDepth = left.Count(c => c == Path.DirectorySeparatorChar);
+                int rightDepth = right.Count(c => c == Path.DirectorySeparatorChar);
+                if (leftDepth != rightDepth)
+                    return leftDepth.CompareTo(rightDepth);
+                return StringComparer.OrdinalIgnoreCase.Compare(left, right);
+            });
+
+            return suggestions.Take(8).ToList();
+        }
+
+        private static bool IsRelativeFolderSuggestionQuerySafe(string query)
+        {
+            if (String.IsNullOrWhiteSpace(query) || Path.IsPathRooted(query))
+                return false;
+            string[] parts = query.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length > 0 && !parts.Any(part => part == "..");
+        }
+
+        private static bool RelativeFolderSuggestionMatches(string relative, string query)
+        {
+            string folderName = Path.GetFileName(relative.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            return relative.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                (!String.IsNullOrEmpty(folderName) && folderName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        private static int RelativeFolderSuggestionScore(string relative, string query)
+        {
+            string folderName = Path.GetFileName(relative.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (relative.StartsWith(query, StringComparison.OrdinalIgnoreCase))
+                return 0;
+            if (!String.IsNullOrEmpty(folderName) && folderName.StartsWith(query, StringComparison.OrdinalIgnoreCase))
+                return 1;
+            return 2;
+        }
+
+        private void MoveRelativeFolderSuggestionSelection(int direction)
+        {
+            if (_relativeFolderSuggestionList == null || _relativeFolderSuggestionList.Items.Count == 0)
+                return;
+            int index = _relativeFolderSuggestionList.SelectedIndex;
+            if (index < 0)
+                index = direction > 0 ? 0 : _relativeFolderSuggestionList.Items.Count - 1;
+            else
+                index = Math.Max(0, Math.Min(_relativeFolderSuggestionList.Items.Count - 1, index + direction));
+            _relativeFolderSuggestionList.SelectedIndex = index;
+            _relativeFolderSuggestionList.ScrollIntoView(_relativeFolderSuggestionList.SelectedItem);
+        }
+
+        private void NavigateToRelativeSuggestionFromMouse(object sender, MouseButtonEventArgs e)
+        {
+            ListBoxItem item = FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject);
+            if (item == null)
+                return;
+            if (_relativeFolderSuggestionList != null)
+                _relativeFolderSuggestionList.SelectedItem = item.Content;
+            e.Handled = true;
+            NavigateToSelectedRelativeSuggestion();
+        }
+
+        private bool NavigateToSelectedRelativeSuggestion()
+        {
+            if (!IsRelativeFolderSuggestionPopupOpen())
+                return false;
+            object selected = _relativeFolderSuggestionList.SelectedItem;
+            if (selected == null && _relativeFolderSuggestionList.Items.Count > 0)
+                selected = _relativeFolderSuggestionList.Items[0];
+            string relative = Convert.ToString(selected);
+            if (String.IsNullOrWhiteSpace(relative))
+                return false;
+
+            if (_relativeFolderBox != null)
+            {
+                _suppressRelativeFolderSuggestions = true;
+                try
+                {
+                    _relativeFolderBox.Tag = null;
+                    _relativeFolderBox.Foreground = Brush("Text");
+                    _relativeFolderBox.Text = relative;
+                    _relativeFolderBox.CaretIndex = _relativeFolderBox.Text.Length;
+                }
+                finally
+                {
+                    _suppressRelativeFolderSuggestions = false;
+                }
+            }
+
+            CloseRelativeFolderSuggestions();
+            NavigateToRelativePath(relative);
+            return true;
+        }
+
+        private void CloseRelativeFolderSuggestions()
+        {
+            if (_relativeFolderSuggestionPopup != null)
+                _relativeFolderSuggestionPopup.IsOpen = false;
+            if (_relativeFolderSuggestionList != null)
+                _relativeFolderSuggestionList.Items.Clear();
+        }
+
+        private static T FindAncestor<T>(DependencyObject source) where T : DependencyObject
+        {
+            while (source != null)
+            {
+                T typed = source as T;
+                if (typed != null)
+                    return typed;
+                source = VisualTreeHelper.GetParent(source);
+            }
+            return null;
+        }
+
+        private static bool HasLibrarySubfolders(string root)
+        {
+            if (String.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+                return false;
+
+            try
+            {
+                return Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories).Any();
+            }
+            catch
+            {
+                try
+                {
+                    return Directory.GetDirectories(root).Length > 0;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+
+        private void UpdateSubfolderNavigationBar()
+        {
+            bool visible = _currentSession != null &&
+                !_currentSession.IsClipManager &&
+                Directory.Exists(_currentSession.AudioFolder) &&
+                HasLibrarySubfolders(_currentSession.AudioFolder);
+            Visibility visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (_subfolderNavigationBar != null)
+                _subfolderNavigationBar.Visibility = visibility;
+            if (_relativeFolderText != null)
+                _relativeFolderText.Visibility = visibility;
+            if (_relativeFolderBox != null)
+                _relativeFolderBox.Visibility = visibility;
+            if (_relativeFolderGoButton != null)
+                _relativeFolderGoButton.Visibility = visibility;
+            if (_childFolderButton != null)
+                _childFolderButton.Visibility = visibility;
+            if (!visible)
+            {
+                CloseRelativeFolderSuggestions();
+                return;
+            }
+
+            string current = CurrentAudioFolder(_currentSession);
+            string label = Path.GetFileName(current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (String.IsNullOrWhiteSpace(label))
+                label = "라이브러리";
+            string relative = NormalizeStoredRelativePath(_currentSession.CurrentRelativePath);
+            if (_relativeFolderText != null)
+            {
+                _relativeFolderText.Text = label;
+                _relativeFolderText.ToolTip = current;
+            }
+            if (_relativeFolderBox != null && !_relativeFolderBox.IsKeyboardFocusWithin)
+                SetRelativeFolderPlaceholder();
+            if (_childFolderButton != null)
+                _childFolderButton.IsEnabled = Directory.GetDirectories(current).Length > 0 || !String.IsNullOrEmpty(relative);
+        }
+
+        private void ShowChildFolderMenu(object sender, RoutedEventArgs e)
+        {
+            if (_currentSession == null || _childFolderButton == null)
+                return;
+            string current = CurrentAudioFolder(_currentSession);
+            ContextMenu menu = new ContextMenu();
+            string currentRelative = NormalizeStoredRelativePath(_currentSession.CurrentRelativePath);
+            if (!String.IsNullOrEmpty(currentRelative))
+            {
+                MenuItem root = new MenuItem();
+                root.Header = "라이브러리 루트";
+                root.Tag = "";
+                root.Click += delegate { NavigateToRelativePath(Convert.ToString(root.Tag)); };
+                menu.Items.Add(root);
+                menu.Items.Add(new Separator());
+            }
+
+            foreach (string dir in Directory.GetDirectories(current).OrderBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase))
+            {
+                string relative = RelativePathFromRoot(dir);
+                MenuItem item = new MenuItem();
+                item.Header = Path.GetFileName(dir);
+                item.Tag = relative;
+                item.Click += delegate (object itemSender, RoutedEventArgs itemArgs)
+                {
+                    MenuItem clicked = itemSender as MenuItem;
+                    NavigateToRelativePath(clicked == null ? "" : Convert.ToString(clicked.Tag));
+                };
+                menu.Items.Add(item);
+            }
+
+            if (menu.Items.Count == 0)
+            {
+                MenuItem empty = new MenuItem();
+                empty.Header = "하위 폴더 없음";
+                empty.IsEnabled = false;
+                menu.Items.Add(empty);
+            }
+
+            StyleAppContextMenuItems(menu);
+            menu.PlacementTarget = _childFolderButton;
+            menu.Placement = PlacementMode.Bottom;
+            menu.IsOpen = true;
+        }
+
+        private void NavigateToTypedRelativePath()
+        {
+            if (_relativeFolderBox == null || IsRelativeFolderPlaceholder())
+                return;
+            NavigateToRelativePath(_relativeFolderBox.Text);
+        }
+
+        private void NavigateToRelativePath(string relativePath)
+        {
+            if (_currentSession == null)
+                return;
+            CloseRelativeFolderSuggestions();
+            if (HasPendingDialogueChanges())
+            {
+                AppDialog.ShowNotice(this, "변경 대기 중", "대사 변경을 적용하거나 취소한 뒤 다른 폴더로 이동해주세요.");
+                return;
+            }
+
+            string full;
+            string normalized;
+            if (!TryResolveLibraryRelativePath(_currentSession.AudioFolder, relativePath, true, out full, out normalized))
+            {
+                AppDialog.ShowNotice(this, "경로 확인", "라이브러리 루트 안에 있는 하위 경로만 이동할 수 있습니다.");
+                UpdateSubfolderNavigationBar();
+                return;
+            }
+
+            _currentSession.CurrentRelativePath = normalized;
+            _currentSession.ActiveGroup = "전체";
+            _activeGroup = "전체";
+            _audioFolder = full;
+            StopSelectionPlayback(true);
+            _currentEntry = null;
+            _currentData = null;
+            SetEditorEnabled(false);
+            if (_editorTitle != null)
+                _editorTitle.Text = "클립을 선택하세요";
+            if (_editorMeta != null)
+                _editorMeta.Text = "";
+            UpdateActiveSessionView();
+        }
+
+        private string CurrentAudioFolder(LibrarySession session)
+        {
+            if (session == null || session.IsClipManager)
+                return session == null ? "" : session.AudioFolder;
+            string full;
+            string normalized;
+            if (TryResolveLibraryRelativePath(session.AudioFolder, session.CurrentRelativePath, true, out full, out normalized))
+            {
+                session.CurrentRelativePath = normalized;
+                return full;
+            }
+            session.CurrentRelativePath = "";
+            return session.AudioFolder;
+        }
+
+        private string CurrentLibraryRootFolder()
+        {
+            if (_currentSession != null && !String.IsNullOrEmpty(_currentSession.AudioFolder))
+                return _currentSession.AudioFolder;
+            return _audioFolder;
+        }
+
+        private string RelativePathFromRoot(string fullPath)
+        {
+            if (_currentSession == null)
+                return "";
+            string root = Path.GetFullPath(_currentSession.AudioFolder);
+            string full = Path.GetFullPath(fullPath);
+            string relative = MakeRelativePath(root, full);
+            return NormalizeStoredRelativePath(relative);
+        }
+
+        private static string NormalizeStoredRelativePath(string relativePath)
+        {
+            if (String.IsNullOrWhiteSpace(relativePath) || relativePath == ".")
+                return "";
+            return relativePath.Trim().Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar).Trim(Path.DirectorySeparatorChar);
+        }
+
+        private static bool TryResolveLibraryRelativePath(string root, string relativePath, bool requireExists, out string fullPath, out string normalizedRelative)
+        {
+            fullPath = "";
+            normalizedRelative = "";
+            if (String.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+                return false;
+
+            string rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string typed = relativePath == null ? "" : relativePath.Trim();
+            if (String.IsNullOrEmpty(typed) || typed == ".")
+            {
+                fullPath = rootFull;
+                return true;
+            }
+            if (Path.IsPathRooted(typed))
+                return false;
+
+            string[] parts = typed.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Any(part => part == ".."))
+                return false;
+
+            string combined = Path.GetFullPath(Path.Combine(rootFull, Path.Combine(parts)));
+            if (!IsPathInsideOrEqual(rootFull, combined))
+                return false;
+            if (requireExists && !Directory.Exists(combined))
+                return false;
+
+            string relative = MakeRelativePath(rootFull, combined);
+            normalizedRelative = NormalizeStoredRelativePath(relative);
+            fullPath = combined;
+            return true;
+        }
+
+        private static string MakeRelativePath(string rootFull, string candidateFull)
+        {
+            string root = EnsureTrailingDirectorySeparator(Path.GetFullPath(rootFull));
+            string candidate = Path.GetFullPath(candidateFull);
+            Uri rootUri = new Uri(root);
+            Uri candidateUri = new Uri(candidate);
+            string relative = Uri.UnescapeDataString(rootUri.MakeRelativeUri(candidateUri).ToString());
+            return relative.Replace('/', Path.DirectorySeparatorChar);
+        }
+
+        private static string EnsureTrailingDirectorySeparator(string path)
+        {
+            if (String.IsNullOrEmpty(path))
+                return path;
+            if (path.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ||
+                path.EndsWith(Path.AltDirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+                return path;
+            return path + Path.DirectorySeparatorChar;
+        }
+
+        private static bool IsPathInsideOrEqual(string rootFull, string candidateFull)
+        {
+            string root = Path.GetFullPath(rootFull).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string candidate = Path.GetFullPath(candidateFull).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (String.Equals(root, candidate, StringComparison.OrdinalIgnoreCase))
+                return true;
+            string rootWithSlash = root + Path.DirectorySeparatorChar;
+            return candidate.StartsWith(rootWithSlash, StringComparison.OrdinalIgnoreCase);
         }
 
         private DataTemplate CreatePlayGlyphCellTemplate()
@@ -3115,7 +3801,7 @@ namespace VoiceClipDesk
             UpdateLibrarySetupState();
             RenderLibraryTabs();
             if (Directory.Exists(_audioFolder))
-                RecentLibraryStore.Save(_audioFolder, _txtPath);
+                RecentLibraryStore.Save(CurrentLibraryRootFolder(), _txtPath);
         }
 
         private void ClearTextFileForCurrentLibrary()
@@ -3134,7 +3820,7 @@ namespace VoiceClipDesk
             UpdateLibrarySetupState();
             RenderLibraryTabs();
             if (Directory.Exists(_audioFolder))
-                RecentLibraryStore.Save(_audioFolder, "");
+                RecentLibraryStore.Save(CurrentLibraryRootFolder(), "");
         }
 
         private void ShowSettingsDialog()
@@ -6179,13 +6865,14 @@ namespace VoiceClipDesk
             if (persist)
             {
                 string original = entry.OriginalText ?? "";
+                string dialogueKey = DialogueMapKey(entry);
                 if (String.Equals(original, normalized, StringComparison.Ordinal))
                 {
-                    _pendingDialogueChanges.Remove(entry.FileName);
+                    _pendingDialogueChanges.Remove(dialogueKey);
                 }
                 else
                 {
-                    _pendingDialogueChanges[entry.FileName] = new DialogueChange
+                    _pendingDialogueChanges[dialogueKey] = new DialogueChange
                     {
                         Entry = entry,
                         OriginalText = original,
@@ -6233,7 +6920,7 @@ namespace VoiceClipDesk
                 UpdatePendingDialogueBar();
                 if (_currentSession != null)
                     _currentSession.TxtPath = _txtPath;
-                RecentLibraryStore.Save(_audioFolder, _txtPath);
+                RecentLibraryStore.Save(CurrentLibraryRootFolder(), _txtPath);
                 UpdateLibrarySetupState();
                 RenderLibraryTabs();
                 RefreshView();
@@ -6334,10 +7021,11 @@ namespace VoiceClipDesk
         {
             if (!String.IsNullOrEmpty(_txtPath))
                 return;
-            if (String.IsNullOrEmpty(_audioFolder) || !Directory.Exists(_audioFolder))
+            string rootFolder = CurrentLibraryRootFolder();
+            if (String.IsNullOrEmpty(rootFolder) || !Directory.Exists(rootFolder))
                 throw new InvalidOperationException("오디오 폴더가 없어 대사 TXT를 만들 수 없습니다.");
 
-            _txtPath = Path.Combine(_audioFolder, MakeSafeFileStem(Path.GetFileName(_audioFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))) + "_text_database.txt");
+            _txtPath = Path.Combine(rootFolder, MakeSafeFileStem(Path.GetFileName(rootFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))) + "_text_database.txt");
             if (_currentSession != null)
                 _currentSession.TxtPath = _txtPath;
         }
@@ -6350,6 +7038,21 @@ namespace VoiceClipDesk
             return value;
         }
 
+        private static string DialogueMapKey(VoiceEntry entry)
+        {
+            if (entry == null)
+                return "";
+            return String.IsNullOrWhiteSpace(entry.RelativePath) ? entry.FileName : entry.RelativePath;
+        }
+
+        private static bool IsDialogueMapKeyForEntry(string key, VoiceEntry entry)
+        {
+            if (entry == null)
+                return false;
+            return String.Equals(key, DialogueMapKey(entry), StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(key, entry.FileName, StringComparison.OrdinalIgnoreCase);
+        }
+
         private void SaveDialogueChange(VoiceEntry entry, string newText)
         {
             if (String.IsNullOrEmpty(_txtPath))
@@ -6358,14 +7061,15 @@ namespace VoiceClipDesk
             List<string> lines = File.Exists(_txtPath)
                 ? File.ReadAllLines(_txtPath, Encoding.UTF8).ToList()
                 : new List<string>();
-            Regex linePattern = new Regex(@"^\s*(.+?\.wav)\s*:\s*(.*)$", RegexOptions.Compiled);
+            Regex linePattern = new Regex(@"^\s*(.+?)\s*:\s*(.*)$", RegexOptions.Compiled);
             bool replaced = false;
-            string replacement = entry.FileName + " : " + (newText ?? "");
+            string key = DialogueMapKey(entry);
+            string replacement = key + " : " + (newText ?? "");
 
             for (int i = 0; i < lines.Count; i++)
             {
                 Match match = linePattern.Match(lines[i]);
-                if (match.Success && String.Equals(match.Groups[1].Value.Trim(), entry.FileName, StringComparison.OrdinalIgnoreCase))
+                if (match.Success && IsDialogueMapKeyForEntry(match.Groups[1].Value.Trim(), entry))
                 {
                     lines[i] = replacement;
                     replaced = true;
@@ -6392,22 +7096,32 @@ namespace VoiceClipDesk
                 _entries.Clear();
                 _pendingDialogueChanges.Clear();
                 UpdatePendingDialogueBar();
+                _audioFolder = CurrentAudioFolder(_currentSession);
                 Dictionary<string, string> lines = LoadDialogueMap(_txtPath);
-                string[] wavFiles = Directory.GetFiles(_audioFolder, "*.wav").OrderBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase).ToArray();
+                string[] audioFiles = AudioFile.EnumerateSupportedAudioFiles(_audioFolder).OrderBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase).ToArray();
                 int skipped = 0;
-                foreach (string path in wavFiles)
+                foreach (string path in audioFiles)
                 {
                     string name = Path.GetFileName(path);
-                    string dialogue = lines.ContainsKey(name) ? lines[name] : "";
+                    string relativeKey = RelativePathFromRoot(path);
+                    string dialogue = lines.ContainsKey(relativeKey) ? lines[relativeKey] : (lines.ContainsKey(name) ? lines[name] : "");
+                    string workingPath;
+                    if (!AudioFile.TryGetWorkingWav(path, out workingPath))
+                    {
+                        skipped++;
+                        continue;
+                    }
                     WavInfo info;
-                    if (!TryReadUsableWavInfo(path, out info))
+                    if (!TryReadUsableWavInfo(workingPath, out info))
                     {
                         skipped++;
                         continue;
                     }
                     VoiceEntry entry = new VoiceEntry();
                     entry.FileName = name;
-                    entry.FilePath = path;
+                    entry.FilePath = workingPath;
+                    entry.SourceFilePath = path;
+                    entry.RelativePath = relativeKey;
                     entry.Text = dialogue;
                     entry.OriginalText = dialogue;
                     entry.DurationSeconds = info.DurationSeconds;
@@ -6419,7 +7133,7 @@ namespace VoiceClipDesk
                 _view.Filter = FilterEntry;
                 _grid.ItemsSource = _view;
                 ApplySort(_sortMode, _sortDescending);
-                UpdateSkippedWavStatus(skipped);
+                UpdateSkippedAudioStatus(skipped);
                 BuildFilters();
                 RefreshView();
 
@@ -6451,6 +7165,8 @@ namespace VoiceClipDesk
                     VoiceEntry entry = new VoiceEntry();
                     entry.FileName = Path.GetFileName(path);
                     entry.FilePath = path;
+                    entry.SourceFilePath = path;
+                    entry.RelativePath = Path.GetFileName(path);
                     entry.Text = Path.GetFileNameWithoutExtension(path);
                     entry.OriginalText = entry.Text;
                     entry.DurationSeconds = info.DurationSeconds;
@@ -6464,7 +7180,7 @@ namespace VoiceClipDesk
             _view.Filter = FilterEntry;
             _grid.ItemsSource = _view;
             ApplySort(_sortMode, _sortDescending);
-            UpdateSkippedWavStatus(skipped);
+            UpdateSkippedAudioStatus(skipped);
             BuildFilters();
             RefreshView();
 
@@ -6488,7 +7204,7 @@ namespace VoiceClipDesk
             }
         }
 
-        private void UpdateSkippedWavStatus(int skipped)
+        private void UpdateSkippedAudioStatus(int skipped)
         {
             _lastRefreshLabel = skipped > 0
                 ? "방금 전 · 읽기 실패 " + skipped.ToString(CultureInfo.InvariantCulture) + "개 제외"
@@ -6509,12 +7225,19 @@ namespace VoiceClipDesk
             if (String.IsNullOrEmpty(txt) || !File.Exists(txt))
                 return map;
 
-            Regex linePattern = new Regex(@"^\s*(.+?\.wav)\s*:\s*(.*)$", RegexOptions.Compiled);
+            Regex linePattern = new Regex(@"^\s*(.+?)\s*:\s*(.*)$", RegexOptions.Compiled);
             foreach (string line in File.ReadAllLines(txt, Encoding.UTF8))
             {
                 Match m = linePattern.Match(line);
                 if (m.Success)
-                    map[m.Groups[1].Value.Trim()] = m.Groups[2].Value.Trim();
+                {
+                    string key = m.Groups[1].Value.Trim();
+                    string text = m.Groups[2].Value.Trim();
+                    map[key] = text;
+                    string normalized = NormalizeStoredRelativePath(key);
+                    if (!String.IsNullOrEmpty(normalized))
+                        map[normalized] = text;
+                }
             }
             return map;
         }
@@ -6539,7 +7262,7 @@ namespace VoiceClipDesk
                 return;
             }
 
-            Match m = Regex.Match(entry.FileName, @"^_selective_([^_]+)_EP(\d+)_(\d+)_Blanchet\.wav$", RegexOptions.IgnoreCase);
+            Match m = Regex.Match(entry.FileName, @"^_selective_([^_]+)_EP(\d+)_(\d+)_Blanchet\.(wav|mp3|m4a|flac|ogg|aac|wma)$", RegexOptions.IgnoreCase);
             if (m.Success)
             {
                 entry.Group = m.Groups[1].Value;
@@ -7824,6 +8547,166 @@ namespace VoiceClipDesk
     {
         public WavInfo Info;
         public float[] Samples;
+    }
+
+    public static class AudioFile
+    {
+        private static readonly string[] SupportedExtensions = new[] { ".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma" };
+
+        public static IEnumerable<string> EnumerateSupportedAudioFiles(string folder)
+        {
+            if (String.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+                return Enumerable.Empty<string>();
+            return Directory.EnumerateFiles(folder).Where(IsSupportedAudioFile);
+        }
+
+        public static bool HasSupportedAudioFiles(string folder)
+        {
+            if (String.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+                return false;
+
+            try
+            {
+                return Directory.EnumerateFiles(folder, "*.*", SearchOption.AllDirectories).Any(IsSupportedAudioFile);
+            }
+            catch
+            {
+                return EnumerateSupportedAudioFiles(folder).Any();
+            }
+        }
+
+        public static bool IsSupportedAudioFile(string path)
+        {
+            string extension = Path.GetExtension(path);
+            return SupportedExtensions.Any(item => String.Equals(item, extension, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static bool TryGetWorkingWav(string sourcePath, out string workingPath)
+        {
+            workingPath = sourcePath;
+            if (String.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+                return false;
+
+            if (String.Equals(Path.GetExtension(sourcePath), ".wav", StringComparison.OrdinalIgnoreCase) && IsUsablePcmWav(sourcePath))
+                return true;
+
+            string ffmpeg = FindFfmpegExe();
+            if (String.IsNullOrEmpty(ffmpeg))
+                return false;
+
+            string target = CachedWavPath(sourcePath);
+            if (File.Exists(target))
+            {
+                workingPath = target;
+                return true;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(target));
+            string args = "-y -hide_banner -loglevel error -i " + Quote(sourcePath) + " -vn -ac 1 -ar 44100 -c:a pcm_s16le " + Quote(target);
+            ProcessStartInfo start = new ProcessStartInfo(ffmpeg, args);
+            start.UseShellExecute = false;
+            start.CreateNoWindow = true;
+            start.RedirectStandardError = true;
+            start.RedirectStandardOutput = true;
+            using (Process process = Process.Start(start))
+            {
+                if (process == null)
+                    return false;
+                if (!process.WaitForExit(600000))
+                {
+                    try { process.Kill(); }
+                    catch { }
+                    return false;
+                }
+                if (process.ExitCode != 0 || !File.Exists(target))
+                    return false;
+            }
+
+            workingPath = target;
+            return true;
+        }
+
+        private static bool IsUsablePcmWav(string path)
+        {
+            try
+            {
+                WavInfo info = WavFile.ReadInfo(path);
+                return info.AudioFormat == 1 && info.BitsPerSample == 16;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string CachedWavPath(string sourcePath)
+        {
+            FileInfo info = new FileInfo(sourcePath);
+            string key = sourcePath + "|" + info.Length.ToString(CultureInfo.InvariantCulture) + "|" + info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture);
+            string hash = Sha1Text(key);
+            string stem = Path.GetFileNameWithoutExtension(sourcePath);
+            foreach (char c in Path.GetInvalidFileNameChars())
+                stem = stem.Replace(c, '_');
+            if (String.IsNullOrWhiteSpace(stem))
+                stem = "audio";
+            string cache = Path.Combine(AppStorage.DirectoryPath, "AudioCache");
+            return Path.Combine(cache, stem + "_" + hash + ".wav");
+        }
+
+        private static string Sha1Text(string value)
+        {
+            using (SHA1 sha1 = SHA1.Create())
+            {
+                byte[] hash = sha1.ComputeHash(Encoding.UTF8.GetBytes(value ?? ""));
+                StringBuilder builder = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash)
+                    builder.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+                return builder.ToString();
+            }
+        }
+
+        private static string FindFfmpegExe()
+        {
+            string explicitPath = Environment.GetEnvironmentVariable("FFMPEG_PATH");
+            if (!String.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath))
+                return explicitPath;
+
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string[] candidates = new[]
+            {
+                Path.Combine(baseDir, "ffmpeg.exe"),
+                Path.Combine(baseDir, "tools", "ffmpeg.exe"),
+                Path.Combine(AppStorage.DirectoryPath, "tools", "ffmpeg.exe")
+            };
+            foreach (string candidate in candidates)
+            {
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+
+            string pathValue = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string dir in pathValue.Split(Path.PathSeparator))
+            {
+                if (String.IsNullOrWhiteSpace(dir))
+                    continue;
+                try
+                {
+                    string candidate = Path.Combine(dir.Trim(), "ffmpeg.exe");
+                    if (File.Exists(candidate))
+                        return candidate;
+                }
+                catch
+                {
+                }
+            }
+
+            return "";
+        }
+
+        private static string Quote(string value)
+        {
+            return "\"" + (value ?? "").Replace("\"", "\\\"") + "\"";
+        }
     }
 
     public static class WavFile
